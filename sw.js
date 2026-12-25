@@ -1,7 +1,7 @@
 /* WimmelWELT - sw.js: offline. The app files are stored at installation; a new version replaces them.
    VERSION, STAND and the list are written by tools\Update-Dateilisten.ps1 - do not edit by hand. */
-var VERSION = '1.0.0';
-var STAND = '09305c5490';
+var VERSION = '1.0.1';
+var STAND = 'b54e31cec3';
 var KERN = 'wimmelwelt-' + VERSION + '-' + STAND;
 var STIMME = 'wimmelwelt-stimme';      // the voice files survive app updates: their names carry a checksum
 var STIMMEN = ['stimme/s0-cb754568.bin', 'stimme/s1-065e2918.bin', 'stimme/s2-9391ba44.bin', 'stimme/s3-9386fdeb.bin', 'stimme/s4-a676cccb.bin', 'stimme/s5-abc71488.bin'];

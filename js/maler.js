@@ -11,11 +11,13 @@
     // How does this browser hand a half transparent picture to the graphics card? Expected: as painted (premultiplied, 128). Some Safari versions differed.
     function probe() {
         try {
-            const c = new OffscreenCanvas(4, 4), x = c.getContext('2d'); x.fillStyle = 'rgba(255,255,255,.5)'; x.fillRect(0, 0, 4, 4); const b = c.transferToImageBitmap(), gl = M.renderer.gl, t = gl.createTexture(), f = gl.createFramebuffer(), p = new Uint8Array(4);
+            const c = new OffscreenCanvas(4, 4), x = c.getContext('2d'); x.fillStyle = 'rgba(255,255,255,.5)'; x.fillRect(0, 0, 4, 4); const b = c.transferToImageBitmap(), gl = M.renderer.gl, t = gl.createTexture(), f = gl.createFramebuffer(), p = new Uint8Array(4), alt = [gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL), gl.getParameter(gl.TEXTURE_BINDING_2D), gl.getParameter(gl.FRAMEBUFFER_BINDING)];
             gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(f); gl.deleteTexture(t); gl.bindTexture(gl.TEXTURE_2D, null); M.probe = [...p]; if (p[0] > 200) { return 'premultiply-alpha-on-upload'; } if (p[0] < 90) { ohne = true; }
+            // Pixi remembers these switches and does not ask again: leave everything as it was, otherwise all soft lights get hard edges (seen live 2026-12-25)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, alt[2]); gl.deleteFramebuffer(f); gl.bindTexture(gl.TEXTURE_2D, alt[1]); gl.deleteTexture(t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, alt[0]); M.probe = [...p]; if (p[0] > 200) { return 'premultiply-alpha-on-upload'; } if (p[0] < 90) { ohne = true; }
         } catch (e) { M.probe = String(e); } return 'premultiplied-alpha';
     }
+    M.probiere = probe;
     M.los = function () {
         M.dichte = M.dichte || 1; M.alpha = probe();
         if (ohne || WW.frage.get('ohne') === 'worker') { ohne = true; return; }

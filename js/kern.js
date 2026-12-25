@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     const WW = window.WW = window.WW || {};
-    Object.assign(WW, { VERSION: '1.0.0' });
+    Object.assign(WW, { VERSION: '1.0.1' });
     const q = WW.frage = new URLSearchParams(location.search);
     WW.test = q.get('test') === '1';
 
