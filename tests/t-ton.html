@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>WimmelWELT – Klangprüfung</title>
+<style>body { font: 14px/1.5 system-ui, sans-serif; background: #221a14; color: #f1e4cc; margin: 1.5em; } button { font: inherit; margin: 2px; padding: .3em .7em; } pre { white-space: pre-wrap; } h2 { font-size: 1em; margin: 1em 0 .3em; }</style>
+</head>
+<body>
+<h1>Klangprüfung</h1>
+<div id="hand"></div>
+<pre id="aus">läuft …</pre>
+<script src="../js/ton.js"></script>
+<script>
+/* Measures the sound module without a loudspeaker and posts the result to /_bericht. Every part stays under about 50 s:
+     tests/t-ton.html?teil=einzeln    all one-shots, three variants each       (&von=0&bis=60 for a slice)
+     tests/t-ton.html?teil=stimmen    every voice in every mood
+     tests/t-ton.html?teil=orte       6 s of every ambience, seam of the loop  (&von=&bis=)
+     tests/t-ton.html?teil=musik      score check + 20 s of every theme at stufe 0, .5, 1 and at night   (&von=&bis=)
+     tests/t-ton.html?teil=stress     real calls in a dense mix on an OfflineAudioContext
+     tests/t-ton.html?teil=live       the public API on a real AudioContext with the workers
+     tests/t-ton.html?teil=hand       no test: buttons to listen
+   &wav=key,key returns the samples of these keys as base64 (16 bit, mono) for spectrograms; for music the key is the theme + ':' + stufe.
+   Without parameters all measuring parts run one after the other (about two minutes). */
+'use strict';
+const Q = new URLSearchParams(location.search), I = WW.ton._innen, W = I.W, SR = W.SR, fehler = [], werte = {}, wavs = {}, wavWunsch = (Q.get('wav') || '').split(',').filter(Boolean);
+const von = +(Q.get('von') || 0), bis = +(Q.get('bis') || 999), pause = () => new Promise(f => setTimeout(f)), db = x => Math.round(200 * Math.log10(x + 1e-9)) / 10;
+const pruef = (ja, text) => { if (!ja) { fehler.push(text); } };
+
+function filter(d, sr, typ, f) {                // second order Butterworth, applied to a copy
+    const w = 2 * Math.PI * f / sr, c = Math.cos(w), a = Math.sin(w) / Math.SQRT2, n = 1 + a, hp = typ === 'hp', b0 = (hp ? 1 + c : 1 - c) / 2 / n, b1 = (hp ? -(1 + c) : 1 - c) / n, a1 = -2 * c / n, a2 = (1 - a) / n, y = new Float32Array(d.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0; for (let i = 0; i < d.length; i++) { const x = d[i], v = b0 * x + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = x; y2 = y1; y1 = v; y[i] = v; } return y;
+}
+const energie = d => { let q = 0; for (let i = 0; i < d.length; i++) { q += d[i] * d[i]; } return q / d.length; };
+function messen(d, sr) {
+    let sp = 0, dc = 0, nan = 0, sprung = 0; for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (!(a < 9)) { nan++; } if (a > sp) { sp = a; } dc += d[i]; if (i && Math.abs(d[i] - d[i - 1]) > sprung) { sprung = Math.abs(d[i] - d[i - 1]); } }
+    const h = filter(filter(d, sr, 'hp', 350), sr, 'hp', 350), B = Math.round(sr * 0.05), l = []; for (let i = 0; i + B <= h.length; i += B / 2 | 0) { let q = 0; for (let j = i; j < i + B; j++) { q += h[j] * h[j]; } l.push(q / B); }
+    if (!l.length) { l.push(energie(h)); } l.sort((a, b) => b - a);
+    const ges = energie(d), oben = energie(h), grell = energie(filter(filter(d, sr, 'hp', 2500), sr, 'lp', 5500));
+    return { sp: db(sp), rms: db(Math.sqrt(ges)), laut: db(Math.sqrt(l[0])), ueber350: Math.round(100 * oben / (ges || 1)), grell: Math.round(100 * grell / (ges || 1)), dc: Math.abs(dc / d.length) < 1e-3, dauer: Math.round(d.length / sr * 100) / 100, nan, rand: Math.max(Math.abs(d[0]), Math.abs(d[d.length - 1])) };
+}
+function b64(d) { const n = new Int16Array(d.length); for (let i = 0; i < d.length; i++) { n[i] = Math.max(-1, Math.min(1, d[i])) * 32767; } const u = new Uint8Array(n.buffer); let s = ''; for (let i = 0; i < u.length; i += 8192) { s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); } return btoa(s); }
+function aehnlich(a, b) { const n = Math.min(a.length, b.length); let ab = 0, aa = 0, bb = 0; for (let i = 0; i < n; i++) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; } return ab / Math.sqrt(aa * bb + 1e-12); }
+const kurz = m => [m.sp, m.laut, m.rms, m.ueber350, m.grell, m.dauer].join(' | ');
+
+const TEILE = {
+    async einzeln() {
+        werte.einzeln = { _: 'peak dB | loudest 50 ms above 350 Hz dB | rms dB | % above 350 Hz | % 2.5-5.5 kHz | s | ms to render' }; let t0 = performance.now();
+        for (const n of WW.ton.namen().slice(von, bis)) {
+            const z0 = performance.now(), v = [0, 1, 2].map(i => W.mach('e:' + n + ':' + i)[0]), ms = (performance.now() - z0) / 3, m = messen(v[0], SR);
+            werte.einzeln[n] = kurz(m) + ' | ' + Math.round(ms);
+            v.forEach((d, i) => { const q = i ? messen(d, SR) : m; pruef(!q.nan, n + ': NaN'); pruef(q.sp <= -0.7, n + ': Spitze ' + q.sp); pruef(q.laut > -32 && q.laut < -12, n + ': Lautstärke ' + q.laut); pruef(q.ueber350 >= (n === 'pauke' ? 24 : 32), n + ': nur ' + q.ueber350 + ' % über 350 Hz'); pruef(q.dc, n + ': Gleichanteil'); pruef(q.rand < 0.003, n + ': Knacks am Rand ' + q.rand); pruef(q.dauer < 4.2, n + ': zu lang'); });
+            pruef(aehnlich(v[0], v[1]) < 0.995 && aehnlich(v[1], v[2]) < 0.995 || W.merkmal[n].includes('t') || ['uhr', 'gong', 'kirchglocke', 'pauke', 'stempel', 'schalter', 'grille', 'eule', 'klick', 'kuckuck', 'kaninchen', 'trommel', 'schluck', 'hammer'].includes(n), n + ': Fassungen klingen gleich');
+            if (performance.now() - t0 > 200) { t0 = performance.now(); await pause(); }
+        }
+    },
+    async stimmen() {
+        werte.stimmen = {};
+        for (const a of WW.ton.stimmen()) {
+            for (const l of WW.ton.launen()) {
+                const v = [0, 1, 2, 3].map(i => W.mach('s:' + a + ':' + l + ':' + i)[0]), m = v.map(d => messen(d, SR)); werte.stimmen[a + ' ' + l] = kurz(m[0]) + ' | ' + m.map(x => x.dauer).join(' ');
+                m.forEach(q => { pruef(!q.nan, a + ' ' + l + ': NaN'); pruef(q.sp <= -0.7 && q.laut > -27 && q.laut < -13, a + ' ' + l + ': Pegel ' + q.laut + ' Spitze ' + q.sp); pruef(q.dauer >= 0.28 && q.dauer <= 1.55, a + ' ' + l + ': Dauer ' + q.dauer); pruef(q.ueber350 >= ({ riese: 10, drache: 10, schwein: 22 }[a] || (l === 'staunen' ? 20 : 32)), a + ' ' + l + ': nur ' + q.ueber350 + ' % über 350 Hz'); pruef(q.rand < 0.003 && q.dc, a + ' ' + l + ': Rand'); });
+                pruef(aehnlich(v[0], v[1]) < 0.9, a + ' ' + l + ': Sätze gleich');
+            }
+            await pause();
+        }
+    },
+    async orte() {
+        werte.orte = {};
+        for (const n of WW.ton.orte().slice(von, bis)) {
+            const z0 = performance.now(), [l, r] = W.mach('b:' + n), ms = performance.now() - z0, m = messen(l.subarray(0, SR * 6), SR), q = messen(r, SR), mono = l.map((x, i) => (x + r[i]) / 2), g = messen(mono, SR);
+            let naht = 0, sonst = 0; for (const k of [l, r]) { for (let i = 1; i < k.length; i++) { sonst = Math.max(sonst, Math.abs(k[i] - k[i - 1])); } naht = Math.max(naht, Math.abs(k[0] - k[k.length - 1])); }
+            werte.orte[n] = kurz(m) + ' | gesamt ' + g.laut + '/' + g.rms + ' | ' + Math.round(ms) + ' ms';
+            pruef(!m.nan && !q.nan, n + ': NaN'); pruef(g.rms > -55 && g.rms < -31, n + ': Pegel ' + g.rms); pruef(g.laut < -22, n + ': lauteste Stelle ' + g.laut); pruef(g.ueber350 >= 35, n + ': nur ' + g.ueber350 + ' % über 350 Hz'); pruef(naht <= sonst, n + ': Naht ' + naht); pruef(m.dc && q.dc, n + ': Gleichanteil'); pruef(l.length === r.length && l.length === 12 * SR, n + ': Länge');
+            await pause();
+        }
+    },
+    async musik() {
+        werte.noten = {}; werte.musik = { _: 'peak | loudest | rms | % above 350 | % 2.5-5.5 kHz | s | notes per 20 s' };
+        for (const id of WW.ton.stuecke().slice(von, bis)) {
+            // score: every bar full, most strong beats in the chord, loop length, range
+            const T = I.lesen(I.THEMEN[id]), form = T.form.length; let voll = true, drin = 0, stark = 0, min = 99, max = 0;
+            for (const n in T.teile) { const t = T.teile[n]; if (t.ak.length !== 8 || t.mel.length !== 8) { voll = false; } t.mel.forEach((b, i) => { const s = b.reduce((x, e) => x + e.d, 0); if (Math.abs(s - T.tk) > 1e-6) { voll = false; fehler.push(id + ' ' + n + ' Takt ' + (i + 1) + ': ' + s + ' Schläge'); } b.forEach(e => { if (!e.m) { return; } min = Math.min(min, e.m); max = Math.max(max, e.m); if (e.d >= 1.5 || e.b === 0) { stark++; const a = t.ak[i][Math.min(t.ak[i].length - 1, Math.floor(e.b / T.tk * t.ak[i].length))]; if (a.t.includes(e.m % 12)) { drin++; } } }); }); }
+            const sek = form * 8 * T.tk * 60 / T.bpm; werte.noten[id] = { sekunden: Math.round(sek), ebenen: T.spuren.length, akkordtoene: Math.round(100 * drin / stark) + ' %', umfang: min + '-' + max };
+            pruef(voll, id + ': Takte'); pruef(sek >= 60 && sek < 100, id + ': Umlauf ' + sek + ' s'); pruef(T.spuren.length >= 6, id + ': Ebenen'); pruef(drin / stark > 0.8, id + ': Melodie passt nicht zu den Akkorden');
+            // harmony of all layers together: how much of the overlapping time is a sharp semitone (minor second, major seventh, minor ninth) between two layers
+            let scharf = 0, zusammen = 0; const woher = {}; for (let t = 0; t < form * 8; t++) { const l = I.noten(id, t).filter(x => W.instr[x.i] && !W.instr[x.i].eins); for (let a = 0; a < l.length; a++) { for (let b = 0; b < a; b++) { if (l[a].s === l[b].s) { continue; } const u = Math.min(l[a].b + l[a].d, l[b].b + l[b].d, T.tk) - Math.max(l[a].b, l[b].b); if (u < 0.3) { continue; } const g = u * T.spuren[l[a].s].g * T.spuren[l[b].s].g; zusammen += g; const h = Math.abs(l[a].m - l[b].m); if (h === 1 || h === 11 || h === 13) { scharf += g; const k = T.form[Math.floor(t / 8)] + (t % 8 + 1) + ' ' + T.spuren[l[a].s].art + '/' + T.spuren[l[b].s].art; woher[k] = (woher[k] || 0) + g; } } } }
+            werte.noten[id].scharf = Math.round(1000 * scharf / zusammen) / 10 + ' % ' + Object.entries(woher).sort((a, b) => b[1] - a[1]).slice(0, 4).map(x => x[0]).join(', '); pruef(scharf / zusammen < 0.04, id + ': ' + werte.noten[id].scharf + ' scharfe Halbtöne');
+            const L = +(Q.get('sek') || 20), mess = {}, last = [], lager = I.speicher(true);
+            if (Q.get('nurnoten')) { continue; }
+            for (const [stufe, nacht] of [[0, false], [0.5, false], [1, false], [1, true]]) {
+                const ac = new OfflineAudioContext(2, L * 44100, 44100), M = I.motor(ac, true, lager); M.musik(id, { stufe, nacht }); M.takte(1.3); for (let t = 0.5; t < L; t += 0.5) { ac.suspend(t).then(() => { M.takte(ac.currentTime + 1.3); ac.resume(); }); } const z0 = performance.now();
+                const b = await ac.startRendering(); last.push(Math.round(performance.now() - z0) / 10 / L); const l = b.getChannelData(0), r = b.getChannelData(1), d = l.map((x, i) => (x + r[i]) / 2), m = messen(d.subarray(44100), 44100), k = id + ':' + stufe + (nacht ? 'n' : ''); mess[k] = m; werte.musik[k] = kurz(m);
+                pruef(!m.nan && m.sp < -3, k + ': Spitze ' + m.sp); pruef(m.rms > -40 && m.rms < -23, k + ': Pegel ' + m.rms); pruef(m.ueber350 >= 30, k + ': nur ' + m.ueber350 + ' % über 350 Hz'); pruef(m.dc, k + ': Gleichanteil');
+                if (wavWunsch.includes(k)) { wavs[k] = { sr: 44100, d: b64(d) }; } await pause();
+            }
+            const zahl = s => { let n = 0; for (let t = 0; t < 8; t++) { n += I.noten(id, t).filter(x => T.spuren[x.s].ab <= s).length; } return n; }, sp = s => new Set(I.noten(id, 0).concat(I.noten(id, 1), I.noten(id, 2)).filter(x => T.spuren[x.s].ab <= s).map(x => x.s)).size;
+            werte.noten[id].prozentEinesKerns = last.map(Math.round).join(' '); werte.noten[id].spielt = [0, 0.5, 1].map(s => sp(s) + ' Ebenen/' + zahl(s) + ' Noten').join(', '); pruef(sp(1) >= sp(0) + 3 && zahl(1) > zahl(0) * 1.3, id + ': wird nicht reicher');
+            pruef(mess[id + ':1n'].grell <= mess[id + ':1'].grell, id + ': nachts nicht weicher'); pruef(mess[id + ':1'].rms - mess[id + ':0'].rms < 7, id + ': Stufe 1 viel lauter');
+        }
+    },
+    async stress() {                            // two dense minutes squeezed into 16 s: everything at once through the real mixer
+        const L = 16, ac = new OfflineAudioContext(2, L * 44100, 44100), M = I.motor(ac, true), namen = WW.ton.namen(); let i = 0, hoch = 0; Object.defineProperty(ac, 'state', { get: () => 'running' });
+        const alles = WW.ton.stuecke(), orte = WW.ton.orte(); M.musik('jahrmarkt', { stufe: 1 });
+        for (let t = 0.1; t < L - 0.3; t += 0.1) {
+            const k = i++; ac.suspend(t).then(() => { for (let j = 0; j < 3; j++) { M.spiel(namen[(k * 3 + j) % 60], { pan: Math.random() * 2 - 1, laut: 1 }); } if (k % 3 === 0) { M.stimme(WW.ton.stimmen()[k % 8], { laune: 'freude' }); } if (k % 4 === 0) { const o = {}; o[orte[(k >> 4) % 6]] = 1 - (k % 16) / 16; o[orte[((k >> 4) + 1) % 6]] = (k % 16) / 16; M.klangwelt(o); } if (k === 70) { M.musik('hexenmarkt', { stufe: 0.5 }); } if (k === 90) { M.ducken(true); } M.takte(ac.currentTime + 1.3); M.orte(); hoch = Math.max(hoch, M.zustand().klaenge); ac.resume(); });
+        }
+        const b = await ac.startRendering(), l = b.getChannelData(0), m = messen(l, 44100), a = messen(l.subarray(5 * 44100, 8 * 44100), 44100), d = messen(l.subarray(11 * 44100, 14 * 44100), 44100); werte.stress = { gesamt: kurz(m), vorher: a.rms, geduckt: d.rms, stimmenHoechstens: hoch, zustand: M.zustand() };
+        pruef(!m.nan && m.sp <= -0.15, 'Stress: Spitze ' + m.sp); pruef(hoch <= 24, 'Stress: ' + hoch + ' Klänge gleichzeitig'); pruef(d.rms < a.rms - 2, 'Ducken wirkt nicht'); pruef(M.zustand().mb < 80, 'Stress: ' + M.zustand().mb + ' MB'); void alles;
+    },
+    async live() {
+        const T = WW.ton, warte = ms => new Promise(f => setTimeout(f, ms)); let warn = 0; const alt = console.warn; console.warn = (...x) => { warn++; werte['warnung' + warn] = x.join(' '); };
+        T.spiel('papier'); T.stimme('frau'); T.klangwelt({ markt: 1 }); T.musik('buch', { stufe: 0 }); T.ducken(false); T.pause(); T.weiter(); T.vorbereiten({ musik: 'zauberwald', orte: ['wald'], klaenge: ['eule'] }); pruef(T.sprache() === null && T.zustand() === null, 'vor an() schon etwas da'); pruef(warn === 0, 'Warnung vor an()');
+        T.regler({ geraeusche: 0.8, musik: 0.6, stimme: 1 }); const lang = []; let vor = performance.now(); const uhr = setInterval(() => { const n = performance.now(); lang.push(n - vor); vor = n; }, 16);
+        const zeit = (n, f) => { const z = performance.now(); f(); werte.ruf = Object.assign(werte.ruf || {}, { [n]: Math.round((performance.now() - z) * 10) / 10 }); }; { const O = new OfflineAudioContext(2, 128, 44100); zeit('nurMotor', () => I.motor(O, true)); zeit('nurAudioContext', () => new AudioContext().close()); } zeit('an', T.an); zeit('an2', T.an); await warte(300); pruef(T.sprache() && T.sprache().ziel, 'sprache() fehlt'); const t0 = performance.now(); while (!T.zustand().musikLaeuft && performance.now() - t0 < 15000) { await warte(50); } werte.musikNachMs = Math.round(performance.now() - t0);
+        for (let i = 0; i < 60; i++) { T.spiel(T.namen()[i % 20]); if (i % 5 === 0) { T.stimme(T.stimmen()[i / 5]); T.klangwelt({ markt: 1 - i / 60, kessel: i / 60 }); } await warte(50); }
+        zeit('musik', () => T.musik('zauberwald', { stufe: 0.4, nacht: true })); zeit('klangwelt', () => T.klangwelt({ wald: 0.7, see: 0.5 })); zeit('spiel', () => T.spiel('huepf')); zeit('stimme', () => T.stimme('katze')); zeit('stufe', () => T.musik('zauberwald', { stufe: 0.5 })); zeit('takt', () => { for (let i = 0; i < 10; i++) { I.noten('zauberwald', i); } }); await warte(4000); T.musik('zauberwald', { stufe: 1 }); T.spiel('gibtsnicht'); T.spiel('gibtsnicht'); pruef(warn === 1, 'unbekannter Name: ' + warn + ' Warnungen');
+        T.pause(); await warte(400); const z = T.zustand(); T.weiter(); for (let k = 0; k < 60 && T.zustand().status !== 'running'; k++) { await warte(100); } await warte(300); const y = T.zustand(); pruef(z.status === 'suspended' && y.status === 'running', 'Pause: ' + z.status + ' / ' + y.status); pruef(y.werker, 'Worker laufen nicht'); pruef(y.musikLaeuft && y.musik === 'zauberwald', 'Musik läuft nicht'); pruef(y.orte.includes('wald'), 'Ort fehlt');
+        let w = 0; while (T.zustand().gerendert < 190 && w++ < 60) { await warte(300); } T.klangwelt({}); T.musik(null); await warte(5000); const e = T.zustand(); pruef(e.orte.length === 0 && !e.musik, 'Orte und Musik enden nicht'); clearInterval(uhr); console.warn = alt;
+        lang.sort((a, b) => b - a); werte.live = { nachher: y, ende: e, laengsteHaenger: lang.slice(0, 5).map(Math.round) };
+    },
+    async hand() {
+        const h = document.getElementById('hand'), reihe = (t, l, f) => { const u = document.createElement('h2'); u.textContent = t; h.append(u); l.forEach(n => { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { WW.ton.an(); f(n); }; h.append(b); }); }; let stufe = 0, nacht = false, stueck = 'buch', ort = {};
+        reihe('Klänge', WW.ton.namen(), n => WW.ton.spiel(n, {})); for (const l of WW.ton.launen()) { reihe('Stimmen: ' + l, WW.ton.stimmen(), n => WW.ton.stimme(n, { laune: l })); }
+        reihe('Orte (an/aus)', WW.ton.orte(), n => { if (ort[n]) { delete ort[n]; } else { ort[n] = 1; } WW.ton.klangwelt(ort); }); reihe('Musik', WW.ton.stuecke().concat('aus'), n => { stueck = n === 'aus' ? null : n; WW.ton.musik(stueck, { stufe, nacht }); }); reihe('Stufe', [0, 0.25, 0.5, 0.75, 1], n => { stufe = n; WW.ton.musik(stueck, { stufe, nacht }); }); reihe('Tag/Nacht', ['Tag', 'Nacht'], n => { nacht = n === 'Nacht'; WW.ton.musik(stueck, { stufe, nacht }); }); document.getElementById('aus').textContent = '';
+    }
+};
+(async () => {
+    const teil = Q.get('teil'), t0 = performance.now(); if (teil === 'hand') { return TEILE.hand(); }
+    try { for (const t of (teil ? teil.split(',') : ['einzeln', 'stimmen', 'orte', 'musik', 'stress'])) { if (TEILE[t]) { await TEILE[t](); } } } catch (e) { fehler.push('Abbruch: ' + e + ' ' + (e.stack || '')); }
+    for (const k of wavWunsch) { if (!wavs[k] && k[1] === ':') { const p = W.mach(k); wavs[k] = { sr: SR, d: b64(p.length > 1 ? p[0].map((x, i) => (x + p[1][i]) / 2) : p[0]) }; } }
+    const bericht = { fertig: true, ok: !fehler.length, fehler, sekunden: Math.round((performance.now() - t0) / 100) / 10, werte }; document.getElementById('aus').textContent = JSON.stringify(bericht, null, 2); if (wavWunsch.length) { bericht.wav = wavs; }
+    fetch('/_bericht', { method: 'POST', body: JSON.stringify(bericht) }).catch(() => { /* opened by hand */ });
+})();
+</script>
+</body>
+</html>

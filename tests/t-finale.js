@@ -1,0 +1,6 @@
+/* finale: put all six cog wheels in by touch, the clock must strike and the dance begin; &halt=1 stops for a picture */
+(async function () {
+    const WW = window.WW, S = WW.buehne, fehler = [], w = WW.jetzt; const c = document.getElementById('buehne'), tip = (x, y) => { const o = { bubbles: true, pointerId: 5, clientX: x, clientY: y, button: 0 }; c.dispatchEvent(new PointerEvent('pointerdown', o)); c.dispatchEvent(new PointerEvent('pointerup', o)); }, laufe = async s => { for (let i = 0; i < s * 20; i++) { S.takt(.05, i % 20 !== 19); if (i % 40 === 0) { await new Promise(f => setTimeout(f, 0)); } } };
+    S.pause(true); await laufe(2); for (const d of w.raeder) { for (let v = 0; v < 4 && !d.drin; v++) { S.takt(.02); const k = w.schirmKasten(d); tip((k[0] + k[2]) / 2, (k[1] + k[3]) / 2); await laufe(.2); } if (!d.drin) { fehler.push(d.id + ' geht nicht'); } } await laufe(+(WW.frage.get('sek') || 16)); if (!w.start || !WW.stand.finale) { fehler.push('Finale startet nicht'); }
+    for (let i = 0; i < 20; i++) { S.takt(.04); await new Promise(f => setTimeout(f, 30)); } await WW.bereit(10); S.takt(.02); await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f))); WW.berichte({ fertig: true, ok: !fehler.length && !WW.fehlerliste.length, fehler: fehler.concat(WW.fehlerliste), mb: Math.round(WW.maler.bytes / 1e6) });
+})();

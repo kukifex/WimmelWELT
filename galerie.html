@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>Kontaktbogen</title>
+<style>@font-face{font-family:Almendra;src:url(lib/schrift/almendra-latin-700-normal.woff2);font-weight:700}body{margin:0;background:#8d86a8;font:11px system-ui;color:#fff}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script src="js/papier.js"></script><script src="js/bauteile.js"></script><script src="js/figuren.js"></script><script src="js/gemeinsam.js"></script><script src="tests/proben.js"></script>
+<script>
+/* developer contact sheet.  ?welt=<id>  &nur=<text in the name>  &art=dinge|figuren|proben  &s=<scale>  &spalten=  &nacht=1  &ab= &bis= */
+const q = new URLSearchParams(location.search), S = +(q.get('s') || 1), nacht = q.get('nacht') === '1';
+if (q.get('warte') !== '0' && location.protocol === 'http:') { const i = new Image(); i.src = '/_warte'; i.style.display = 'none'; document.body.appendChild(i); }
+const puppe = (ctx, n, x, y, s, m, pose) => WW.standbild(ctx, n, x, y, s * WW.typen[n].groesse, m, pose);
+async function los() {
+    await document.fonts.load('700 20px Almendra'); const fehler = [];
+    if (q.get('welt')) { await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'js/welten/' + q.get('welt') + '.js'; s.onload = ok; s.onerror = no; document.body.appendChild(s); }); WW.bereite(q.get('welt')); }
+    if (q.get('art') === 'proben' && window.proben) { window.proben(); }
+    let namen = Object.keys(WW.bilder).filter(n => !n.includes('/') && (!q.get('welt') || n.startsWith(q.get('welt') + ':'))), typen = Object.keys(WW.typen).filter(n => !q.get('welt') || n.startsWith(q.get('welt') + ':')); const nur = q.get('nur'); if (nur) { const r = new RegExp(nur); namen = namen.filter(n => r.test(n)); typen = typen.filter(n => r.test(n)); }
+    if (q.get('art') === 'dinge') { typen = []; } if (q.get('art') === 'figuren') { namen = []; }
+    if (q.get('ab')) { namen = namen.slice(+q.get('ab'), +(q.get('bis') || 999)); typen = typen.slice(+q.get('ab'), +(q.get('bis') || 999)); }
+    const c = document.getElementById('c'), B = innerWidth; c.width = B; c.height = innerHeight; const x = c.getContext('2d'); x.fillStyle = nacht ? '#1d1a38' : '#a7a0bd'; x.fillRect(0, 0, c.width, c.height);
+    let u = 14, v = 14, zeile = 0; const platz = (b, h) => { if (u + b > B - 8) { u = 14; v += zeile + 20; zeile = 0; } const r = [u, v]; u += b + 14; zeile = Math.max(zeile, h); return r; };
+    for (const n of namen) { try { const m = WW.masse(n), b = (m.b[2] - m.b[0]) * S, h = (m.b[3] - m.b[1]) * S, [px, py] = platz(Math.max(b, 40), h); const o = new OffscreenCanvas(Math.max(1, Math.ceil(b)), Math.max(1, Math.ceil(h))); WW.maleBild(o.getContext('2d'), n, S); x.drawImage(o, px, py); if (nacht) { x.fillStyle = 'rgba(20,18,60,.72)'; x.fillRect(px, py, b, h); const o2 = new OffscreenCanvas(o.width, o.height); WW.maleBild(o2.getContext('2d'), n, S, true); x.drawImage(o2, px, py); } x.fillStyle = '#fff'; x.font = '11px system-ui'; x.fillText(n.replace(/^.*:/, ''), px, py + h + 12); } catch (e) { fehler.push(n + ': ' + e.message); } }
+    const minen = ['normal', 'freude', 'staunen', 'schlaf', 'boese']; let i = 0;
+    for (const n of typen) { try { const t = WW.typen[n], h = (t.hoehe + 45) * S * t.groesse, b = (t.art === 'tier' ? 190 : 118) * S * Math.max(.7, t.groesse), [px, py] = platz(b, h); puppe(x, n, px + b / 2, py + h - 4, S, minen[i++ % 5], i % 2 ? { armV: .9, unterV: -1.2, armH: -.6, unterH: -.5, kopf: -.05 } : { armV: .15, armH: -.25, unterH: -.3 }); x.fillStyle = '#fff'; x.font = '11px system-ui'; x.fillText(n.replace(/^.*:/, ''), px, py + h + 12); } catch (e) { fehler.push(n + ': ' + e.message); } }
+    if (fehler.length) { x.fillStyle = '#ffdddd'; x.fillRect(0, c.height - 16 * fehler.length - 8, B, 16 * fehler.length + 8); x.fillStyle = '#a00'; fehler.forEach((f, j) => x.fillText(f, 8, c.height - 8 - 16 * j)); }
+    if (location.protocol === 'http:') { fetch('/_bericht', { method: 'POST', body: JSON.stringify({ fertig: true, fehler, bilder: namen.length, figuren: typen.length, hoehe: v + zeile }) }); }
+}
+los();
+</script></body></html>
